@@ -1,0 +1,79 @@
+name: Hotel demo
+on:
+  push:
+    paths:
+      - '*.zip'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/configure-pages@v5
+        id: pages
+      - name: Prepare the guest demo
+        shell: python
+        env:
+          BASE_URL: ${{ steps.pages.outputs.base_url }}
+        run: |
+          import os
+          from pathlib import Path
+          from zipfile import ZipFile
+          from html import escape
+
+          archives = list(Path('.').glob('*.zip'))
+          if len(archives) != 1:
+              raise SystemExit('Upload one guest demo ZIP to the repository root.')
+          base = os.environ['BASE_URL'].rstrip('/')
+          if not base.startswith('https://'):
+              raise SystemExit('Check the HTTPS address in Settings > Pages.')
+          out = Path('public-site')
+          out.mkdir()
+          with ZipFile(archives[0]) as archive:
+              names = set(archive.namelist())
+              if not {'site/index.html', 'site/index-en.html', 'site/assets/app.js'} <= names:
+                  raise SystemExit('Use the original Kosice-Hotel-Demo-v7.zip.')
+              if any(n != 'START.html' and not n.startswith('site/') for n in names):
+                  raise SystemExit('Use the guest demo only, never the full project.')
+              for item in archive.infolist():
+                  name = item.filename
+                  if item.is_dir() or not name.startswith('site/'):
+                      continue
+                  file = out / name[5:]
+                  if not file.resolve().is_relative_to(out.resolve()) or file.name == 'CNAME':
+                      raise SystemExit('Invalid demo path')
+                  file.parent.mkdir(parents=True, exist_ok=True)
+                  data = archive.read(item)
+                  if file.suffix in ('.html', '.xml'):
+                      text = data.decode('utf-8')
+                      if file.suffix == '.html' and ('content="noindex' not in text or 'class="concept"' not in text):
+                          raise SystemExit('Missing demo label or noindex.')
+                      text = text.replace('https://kosice-hotel.example/', escape(base) + '/')
+                      if file.name == '404.html' and '<base ' not in text:
+                          text = text.replace('<head>', '<head><base href="' + escape(base) + '/">', 1)
+                      data = text.encode('utf-8')
+                  file.write_bytes(data)
+          print('Prepared', len(list(out.glob('*.html'))), 'demo pages')
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: public-site
+      - uses: actions/deploy-pages@v4
+        id: deploy
+
